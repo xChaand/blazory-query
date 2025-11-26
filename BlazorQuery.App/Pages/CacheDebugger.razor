@@ -1,0 +1,705 @@
+@page "/"
+
+@using BlazoryQuery.Lib
+@using System.Text.Json
+
+@inject HttpClient Http
+
+@implements IDisposable
+
+<PageTitle>BlazoryQuery Cache Debugger</PageTitle>
+
+<div class="container">
+    <h1>BlazoryQuery Cache Debugger</h1>
+
+    <!-- Query Section -->
+    <div class="card">
+        <h2>Query Testing</h2>
+        <div class="control-group">
+            <label>URL:</label>
+            <input @bind="queryUrl" placeholder="https://jsonplaceholder.typicode.com/posts/1" />
+        </div>
+        <div class="control-group">
+            <label>Cache Key:</label>
+            <input @bind="cacheKey" placeholder="posts-1" />
+        </div>
+        <div class="control-group">
+            <label>Stale Time (seconds):</label>
+            <input type="number" @bind="staleTime" min="1" />
+        </div>
+        <div class="button-group">
+            <button @onclick="ExecuteQuery" disabled="@(queryResult?.IsPending ?? false)">
+                @if (queryResult?.IsPending ?? false)
+                {
+                    <span>⏳ Loading...</span>
+                }
+                else
+                {
+                    <span>▶️ Execute Query</span>
+                }
+            </button>
+        </div>
+
+        <!-- Query Result Display -->
+        <div class="result-panel">
+            <h3>Query Result</h3>
+            @if (queryResult != null)
+            {
+                <div class="status-indicators">
+                    <span class="indicator @(queryResult.IsSuccess ? "success" : "")">✓ Success: @queryResult.IsSuccess</span>
+                    <span class="indicator @(queryResult.IsError ? "error" : "")">✗ Error: @queryResult.IsError</span>
+                    <span class="indicator @(queryResult.isHit ? "success" : "")">✓ Hit: @queryResult.isHit</span>
+                    <span class="indicator @(queryResult.IsPending ? "pending" : "")">⏳ Pending: @queryResult.IsPending</span>
+                </div>
+
+                @if (queryResult.LastFetched.HasValue)
+                {
+                    <p><strong>Last Fetched:</strong> @queryResult.LastFetched.Value.ToString("HH:mm:ss.fff")</p>
+                }
+
+                @if (queryResult.IsSuccess && queryResult.Data != null)
+                {
+                    @if (!string.IsNullOrEmpty(queryResult.Data.Json))
+                    {
+                        <pre class="data-display">@FormatJson(queryResult.Data.Json)</pre>
+                    }
+                    else
+                    {
+                        <div class="error-display">No data received or data is empty</div>
+                    }
+                }
+
+                @if (queryResult.Error != null)
+                {
+                    <div class="error-display">
+                        <strong>Error:</strong> @queryResult.Error.Message
+                    </div>
+                }
+            }
+        </div>
+    </div>
+
+    <!-- Mutation Section -->
+    <div class="card">
+        <h2>Mutation Testing</h2>
+        <div class="control-group">
+            <label>URL:</label>
+            <input @bind="mutationUrl" placeholder="https://jsonplaceholder.typicode.com/posts" />
+        </div>
+        <div class="control-group">
+            <label>Payload (JSON):</label>
+            <textarea @bind="mutationPayload" rows="4" placeholder='{"title": "Test", "body": "Test body", "userId": 1}'></textarea>
+        </div>
+        <div class="control-group">
+            <label>Invalidate Cache Keys (comma-separated):</label>
+            <input @bind="invalidateKeys" placeholder="posts-1, posts-list" />
+        </div>
+        <div class="button-group">
+            <button @onclick="ExecutePost" disabled="@(mutationResult?.IsPending ?? false)">
+                POST
+            </button>
+            <button @onclick="ExecuteDelete" disabled="@(mutationResult?.IsPending ?? false)">
+                DELETE
+            </button>
+        </div>
+
+        <!-- Mutation Result Display -->
+        <div class="result-panel">
+            <h3>Mutation Result</h3>
+            @if (mutationResult != null)
+            {
+                <div class="status-indicators">
+                    <span class="indicator @(mutationResult.IsSuccess ? "success" : "")">✓ Success: @mutationResult.IsSuccess</span>
+                    <span class="indicator @(mutationResult.IsError ? "error" : "")">✗ Error: @mutationResult.IsError</span>
+                    <span class="indicator @(mutationResult.IsPending ? "pending" : "")">⏳ Pending: @mutationResult.IsPending</span>
+                </div>
+
+                @if (mutationResult.IsSuccess && mutationResult.Data != null)
+                {
+                    <p><strong>Data:</strong></p>
+                    @if (!string.IsNullOrEmpty(mutationResult.Data.Json))
+                    {
+                        <pre class="data-display">@FormatJson(mutationResult.Data.Json)</pre>
+                    }
+                    else
+                    {
+                        <div class="error-display">No data received or data is empty</div>
+                    }
+                }
+
+                @if (mutationResult.Error != null)
+                {
+                    <div class="error-display">
+                        <strong>Error:</strong> @mutationResult.Error.Message
+                    </div>
+                }
+            }
+        </div>
+    </div>
+
+    <!-- Cache Management Section -->
+    <div class="card">
+        <h2>Cache Management</h2>
+        <div class="control-group">
+            <label>Cache Key to Invalidate:</label>
+            <input @bind="invalidateSingleKey" placeholder="posts-1" />
+        </div>
+        <div class="button-group">
+            <button @onclick="InvalidateSingleCache">Invalidate Cache Key</button>
+            <button @onclick="InvalidateAllCache">Clear All Cache</button>
+        </div>
+
+        <!-- Cache Inspector -->
+        <div class="result-panel">
+            <h3>Cache Contents</h3>
+            <p><strong>Total Entries:</strong> @cacheEntries.Count</p>
+            @if (cacheEntries.Any())
+            {
+                <table class="cache-table">
+                    <thead>
+                        <tr>
+                            <th>Key</th>
+                            <th>Type</th>
+                            <th>Timestamp</th>
+                            <th>Action</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var entry in cacheEntries)
+                        {
+                            <tr>
+                                <td>@entry.Key</td>
+                                <td>@entry.ValueType</td>
+                                <td>@entry.Timestamp</td>
+                                <td>
+                                    <button class="small-button" @onclick="() => InvalidateSpecificKey(entry.Key)">Remove</button>
+                                </td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            }
+        </div>
+    </div>
+
+    <!-- Event Log -->
+    <div class="card">
+        <h2>Event Log</h2>
+        <button @onclick="ClearLog" class="small-button">Clear Log</button>
+        <div class="log-panel">
+            @foreach (var log in eventLogs.TakeLast(20).Reverse())
+            {
+                <div class="log-entry @log.Type">
+                    <span class="timestamp">[@log.Timestamp:HH:mm:ss.fff]</span>
+                    <span class="message">@log.Message</span>
+                </div>
+            }
+        </div>
+    </div>
+</div>
+
+<style>
+    .container {
+        max-width: 1200px;
+        margin: 0 auto;
+        padding: 20px;
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    }
+
+    h1 {
+        color: #333;
+        border-bottom: 3px solid #007bff;
+        padding-bottom: 10px;
+        margin-bottom: 30px;
+    }
+
+    .card {
+        background: white;
+        border-radius: 8px;
+        box-shadow: 0 2px 4px rgba(0,0,0,0.1);
+        padding: 20px;
+        margin-bottom: 20px;
+    }
+
+        .card h2 {
+            color: #555;
+            margin-top: 0;
+            margin-bottom: 20px;
+            padding-bottom: 10px;
+            border-bottom: 1px solid #e0e0e0;
+        }
+
+    .control-group {
+        margin-bottom: 15px;
+    }
+
+        .control-group label {
+            display: block;
+            font-weight: 600;
+            margin-bottom: 5px;
+            color: #666;
+        }
+
+    input, textarea {
+        width: 100%;
+        padding: 8px 12px;
+        border: 1px solid #ddd;
+        border-radius: 4px;
+        font-size: 14px;
+        font-family: inherit;
+    }
+
+        input:focus, textarea:focus {
+            outline: none;
+            border-color: #007bff;
+            box-shadow: 0 0 0 2px rgba(0,123,255,0.1);
+        }
+
+    .button-group {
+        display: flex;
+        gap: 10px;
+        margin-top: 20px;
+    }
+
+    button {
+        background: #007bff;
+        color: white;
+        border: none;
+        padding: 10px 20px;
+        border-radius: 4px;
+        cursor: pointer;
+        font-size: 14px;
+        font-weight: 600;
+        transition: background 0.2s;
+    }
+
+        button:hover:not(:disabled) {
+            background: #0056b3;
+        }
+
+        button:disabled {
+            background: #ccc;
+            cursor: not-allowed;
+        }
+
+    .small-button {
+        padding: 5px 10px;
+        font-size: 12px;
+    }
+
+    .result-panel {
+        margin-top: 20px;
+        padding: 15px;
+        background: #f8f9fa;
+        border-radius: 4px;
+        border: 1px solid #e9ecef;
+    }
+
+        .result-panel h3 {
+            margin-top: 0;
+            color: #666;
+        }
+
+    .status-indicators {
+        display: flex;
+        gap: 15px;
+        margin-bottom: 15px;
+    }
+
+    .indicator {
+        padding: 5px 10px;
+        border-radius: 4px;
+        background: #e9ecef;
+        font-size: 13px;
+        font-weight: 600;
+    }
+
+        .indicator.success {
+            background: #d4edda;
+            color: #155724;
+        }
+
+        .indicator.error {
+            background: #f8d7da;
+            color: #721c24;
+        }
+
+        .indicator.pending {
+            background: #fff3cd;
+            color: #856404;
+        }
+
+    .data-display {
+        background: white;
+        padding: 15px;
+        border-radius: 4px;
+        border: 1px solid #dee2e6;
+        overflow-x: auto;
+        white-space: pre-wrap;
+        word-wrap: break-word;
+        font-family: 'Courier New', monospace;
+        font-size: 13px;
+    }
+
+    .error-display {
+        background: #f8d7da;
+        color: #721c24;
+        padding: 10px;
+        border-radius: 4px;
+        border: 1px solid #f5c6cb;
+    }
+
+    .cache-table {
+        width: 100%;
+        margin-top: 15px;
+        border-collapse: collapse;
+    }
+
+        .cache-table th {
+            background: #007bff;
+            color: white;
+            padding: 10px;
+            text-align: left;
+        }
+
+        .cache-table td {
+            padding: 10px;
+            border-bottom: 1px solid #dee2e6;
+        }
+
+        .cache-table tr:hover {
+            background: #f8f9fa;
+        }
+
+    .log-panel {
+        max-height: 300px;
+        overflow-y: auto;
+        background: white;
+        border: 1px solid #dee2e6;
+        border-radius: 4px;
+        padding: 10px;
+        margin-top: 10px;
+    }
+
+    .log-entry {
+        padding: 5px;
+        margin-bottom: 5px;
+        font-size: 13px;
+        font-family: 'Courier New', monospace;
+    }
+
+        .log-entry.info {
+            background: #e7f3ff;
+        }
+
+        .log-entry.success {
+            background: #d4edda;
+        }
+
+        .log-entry.error {
+            background: #f8d7da;
+        }
+
+    .timestamp {
+        color: #666;
+        font-weight: 600;
+    }
+</style>
+
+@code {
+    // Custom JSON converter to capture raw JSON
+    public class JsonDataConverter : System.Text.Json.Serialization.JsonConverter<JsonData>
+    {
+        public override JsonData Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+        {
+            using var doc = JsonDocument.ParseValue(ref reader);
+            var json = doc.RootElement.GetRawText();
+            return new JsonData(json);
+        }
+
+        public override void Write(Utf8JsonWriter writer, JsonData value, JsonSerializerOptions options)
+        {
+            using var doc = JsonDocument.Parse(value.Json);
+            doc.RootElement.WriteTo(writer);
+        }
+    }
+
+    // Wrapper class that captures any JSON response as a string
+    [System.Text.Json.Serialization.JsonConverter(typeof(JsonDataConverter))]
+    public class JsonData
+    {
+        public string Json { get; set; } = "";
+
+        public JsonData() { }
+
+        public JsonData(string json)
+        {
+            Json = json;
+        }
+
+        // Override ToString to return the JSON
+        public override string ToString()
+        {
+            return Json;
+        }
+    }
+
+    // Query variables
+    private string queryUrl = "https://jsonplaceholder.typicode.com/posts/1";
+    private string cacheKey = "posts-1";
+    private int staleTime = 30;
+    private QueryResult<JsonData>? queryResult;
+
+    // Mutation variables
+    private string mutationUrl = "https://jsonplaceholder.typicode.com/posts";
+    private string mutationPayload = @"{""title"": ""Test Post"", ""body"": ""Test body"", ""userId"": 1}";
+    private string invalidateKeys = "posts-1";
+    private MutationResult<JsonData, JsonData>? mutationResult;
+
+    // Cache management variables
+    private string invalidateSingleKey = "";
+    private List<CacheEntry> cacheEntries = new();
+
+    // Event logging
+    private List<LogEntry> eventLogs = new();
+
+    private JsonSerializerOptions jsonOptions = new JsonSerializerOptions
+    {
+        WriteIndented = true
+    };
+
+    private class CacheEntry
+    {
+        public string Key { get; set; } = "";
+        public string ValueType { get; set; } = "";
+        public string Timestamp { get; set; } = "";
+    }
+
+    private class LogEntry
+    {
+        public DateTime Timestamp { get; set; }
+        public string Message { get; set; } = "";
+        public string Type { get; set; } = "info";
+    }
+
+    private string FormatJson(string json)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(json);
+            return JsonSerializer.Serialize(doc.RootElement, jsonOptions);
+        }
+        catch
+        {
+            return json; // Return as-is if parsing fails
+        }
+    }
+
+    private void LogEvent(string message, string type = "info")
+    {
+        eventLogs.Add(new LogEntry
+        {
+            Timestamp = DateTime.Now,
+            Message = message,
+            Type = type
+        });
+        InvokeAsync(StateHasChanged);
+    }
+
+    private async Task ExecuteQuery()
+    {
+        LogEvent($"Executing query to: {queryUrl}", "info");
+
+        queryResult = QueryResult<JsonData>.Create()
+            .WithUrl(queryUrl)
+            .WithHttpClient(Http)
+            .WithCacheKey(cacheKey)
+            .WithStaleTime(staleTime)
+            .Build();
+
+        queryResult.PendingChanged += OnQueryPendingChanged;
+
+        await queryResult.GetAsync();
+
+        if (queryResult.IsSuccess)
+        {
+            if (queryResult.isHit)
+                LogEvent($"Query successful. Data fetched from cache: {queryUrl}", "success");
+            else
+                LogEvent($"Query successful. Data fetched from server: {queryUrl}", "success");
+        }
+        else if (queryResult.IsError)
+        {
+            LogEvent($"Query failed: {queryResult.Error?.Message}", "error");
+        }
+
+        await InspectCache();
+    }
+
+    private async Task ExecutePost()
+    {
+        try
+        {
+            LogEvent($"Executing POST to: {mutationUrl}", "info");
+
+            var payload = new JsonData(mutationPayload);
+            var keys = invalidateKeys.Split(',').Select(k => k.Trim()).Where(k => !string.IsNullOrEmpty(k)).ToArray();
+
+            mutationResult = MutationResult<JsonData, JsonData>.Create()
+                .WithUrl(mutationUrl)
+                .WithHttpClient(Http)
+                .WithPayload(payload)
+                .WithInvalidateOnSuccess(keys)
+                .Build();
+
+            mutationResult.PendingChanged += OnMutationPendingChanged;
+
+            await mutationResult.PostAsync();
+
+            if (mutationResult.IsSuccess)
+            {
+                LogEvent($"POST successful. Invalidated keys: {string.Join(", ", keys)}", "success");
+            }
+            else if (mutationResult.IsError)
+            {
+                LogEvent($"POST failed: {mutationResult.Error?.Message}", "error");
+            }
+
+            await InspectCache();
+        }
+        catch (Exception ex)
+        {
+            LogEvent($"POST error: {ex.Message}", "error");
+        }
+    }
+
+    private async Task ExecuteDelete()
+    {
+        try
+        {
+            LogEvent($"Executing DELETE to: {mutationUrl}", "info");
+
+            var keys = invalidateKeys.Split(',').Select(k => k.Trim()).Where(k => !string.IsNullOrEmpty(k)).ToArray();
+
+            // For DELETE, we create an empty JSON as payload
+            var payload = new JsonData("{}");
+
+            mutationResult = MutationResult<JsonData, JsonData>.Create()
+                .WithUrl(mutationUrl)
+                .WithHttpClient(Http)
+                .WithPayload(payload)
+                .WithInvalidateOnSuccess(keys)
+                .Build();
+
+            mutationResult.PendingChanged += OnMutationPendingChanged;
+
+            await mutationResult.DeleteAsync();
+
+            if (mutationResult.IsSuccess)
+            {
+                LogEvent($"DELETE successful. Invalidated keys: {string.Join(", ", keys)}", "success");
+            }
+            else if (mutationResult.IsError)
+            {
+                LogEvent($"DELETE failed: {mutationResult.Error?.Message}", "error");
+            }
+
+            await InspectCache();
+        }
+        catch (Exception ex)
+        {
+            LogEvent($"DELETE error: {ex.Message}", "error");
+        }
+    }
+
+    private void InvalidateSingleCache()
+    {
+        if (!string.IsNullOrWhiteSpace(invalidateSingleKey))
+        {
+            QueryResult<JsonData>.InvalidateCache(invalidateSingleKey);
+            LogEvent($"Invalidated cache key: {invalidateSingleKey}", "success");
+            InspectCache();
+        }
+    }
+
+    private void InvalidateSpecificKey(string key)
+    {
+        QueryResult<JsonData>.InvalidateCache(key);
+        LogEvent($"Invalidated cache key: {key}", "success");
+        InspectCache();
+    }
+
+    private void InvalidateAllCache()
+    {
+        QueryResult<JsonData>.InvalidateAllCache();
+        LogEvent("Cleared all cache entries", "success");
+        InspectCache();
+    }
+
+    private Task InspectCache()
+    {
+        cacheEntries.Clear();
+        var cacheManager = QueryCacheManager.Instance;
+
+        foreach (var kvp in cacheManager.Cache)
+        {
+            var entryType = kvp.Value.GetType();
+            string timestamp = "Unknown";
+
+            // Use reflection to get timestamp
+            var timestampProperty = entryType.GetProperty("Timestamp");
+            if (timestampProperty != null)
+            {
+                var timestampValue = timestampProperty.GetValue(kvp.Value);
+                if (timestampValue is DateTime dt)
+                {
+                    timestamp = dt.ToString("HH:mm:ss.fff");
+                }
+            }
+
+            cacheEntries.Add(new CacheEntry
+            {
+                Key = kvp.Key,
+                ValueType = entryType.Name,
+                Timestamp = timestamp
+            });
+        }
+
+        return InvokeAsync(StateHasChanged);
+    }
+
+    private void ClearLog()
+    {
+        eventLogs.Clear();
+        LogEvent("Log cleared", "info");
+    }
+
+    private void OnQueryPendingChanged(bool isPending)
+    {
+        InvokeAsync(StateHasChanged);
+    }
+
+    private void OnMutationPendingChanged(bool isPending)
+    {
+        InvokeAsync(StateHasChanged);
+    }
+
+    protected override void OnInitialized()
+    {
+        LogEvent("Cache debugger initialized", "info");
+        InspectCache();
+    }
+
+    public void Dispose()
+    {
+        if (queryResult != null)
+        {
+            queryResult.PendingChanged -= OnQueryPendingChanged;
+        }
+
+        if (mutationResult != null)
+        {
+            mutationResult.PendingChanged -= OnMutationPendingChanged;
+        }
+    }
+}
